@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use serde::Deserialize;
+use url::Url;
 
 use crate::error::AppError;
 
@@ -20,6 +21,9 @@ pub struct ServerConfig {
     pub listen_addr: String,
     /// Publicly reachable base URL without trailing slash, e.g. "https://oidc-gw.example.com"
     pub public_base_url: String,
+    /// Max requests per minute per client IP (0 disables rate limiting; default: 120).
+    #[serde(default = "default_rate_limit_rpm")]
+    pub rate_limit_rpm: u32,
 }
 
 impl Default for ServerConfig {
@@ -27,12 +31,17 @@ impl Default for ServerConfig {
         Self {
             listen_addr: default_listen_addr(),
             public_base_url: "http://127.0.0.1:8080".to_string(),
+            rate_limit_rpm: default_rate_limit_rpm(),
         }
     }
 }
 
 fn default_listen_addr() -> String {
     "0.0.0.0:8080".to_string()
+}
+
+fn default_rate_limit_rpm() -> u32 {
+    120
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -48,7 +57,11 @@ pub struct OidcConfig {
     /// Auth session / authorization code lifetime in seconds (default: 300s).
     #[serde(default = "default_code_ttl_secs")]
     pub code_ttl_secs: u64,
+    /// Max concurrent in-memory entries per store bucket (sessions / codes / tokens).
+    #[serde(default = "default_max_store_entries")]
+    pub max_store_entries: usize,
     /// Default allowed redirect URIs for Logto callbacks (can be overridden per provider).
+    /// Must be non-empty either globally or on each provider.
     #[serde(default)]
     pub allowed_redirect_uris: Vec<String>,
 }
@@ -61,13 +74,17 @@ fn default_code_ttl_secs() -> u64 {
     300
 }
 
+fn default_max_store_entries() -> usize {
+    10_000
+}
+
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum EmailFallbackMode {
-    /// Use upstream email when present and non-empty; otherwise synthesize `{sub}@{email_domain}`.
+    /// Use upstream email when present and non-empty; otherwise synthesize a collision-free placeholder.
     #[default]
     WhenMissing,
-    /// Always synthesize `{sub}@{email_domain}`, ignoring any upstream email.
+    /// Always synthesize a collision-free placeholder email, ignoring any upstream email.
     Always,
 }
 
@@ -80,14 +97,17 @@ pub struct ProviderConfig {
     pub client_id: String,
     /// OIDC client_secret configured in Logto for this provider.
     pub client_secret: String,
-    /// Email suffix domain used when synthesizing placeholder emails, e.g. "wecom.no-email.local".
+    /// Dedicated non-routable email suffix domain used when synthesizing placeholder emails,
+    /// e.g. "wecom.no-email.invalid".
     pub email_domain: String,
     /// Whether to synthesize email only when missing or always.
     #[serde(default)]
     pub email_fallback_mode: EmailFallbackMode,
-    /// Whether to mark `email_verified = true` so Logto skips email verification (default: true).
-    #[serde(default = "default_true")]
-    pub force_email_verified: bool,
+    /// Whether to mark synthesized placeholder emails as `email_verified = true`
+    /// so Logto skips email verification on SSO sign-up (default: true).
+    /// Never applies to real upstream emails!
+    #[serde(default = "default_true", alias = "force_email_verified")]
+    pub verify_placeholder_email: bool,
     /// Optional per-provider allowed redirect URIs. Falls back to `oidc.allowed_redirect_uris` when empty.
     #[serde(default)]
     pub allowed_redirect_uris: Vec<String>,
@@ -134,6 +154,15 @@ pub struct WecomConfig {
     /// Optional custom WeCom API base URL (default: "https://qyapi.weixin.qq.com").
     #[serde(default = "default_wecom_api_base")]
     pub api_base_url: String,
+    /// Whether to allow non-corp external users (WeCom returns `openid` without `userid`).
+    /// Defaults to `false` to prevent unauthorized access to internal systems.
+    #[serde(default)]
+    pub allow_external_users: bool,
+    /// Whether to require `cgi-bin/user/get` to succeed and return an active member (`status == 1`).
+    /// Defaults to `false` so apps without Contacts read permission still work, while still rejecting
+    /// explicitly disabled (`status == 2`) or exited (`status == 5`) members when status is available.
+    #[serde(default)]
+    pub require_active_member: bool,
 }
 
 fn default_wecom_oauth2_scope() -> String {
@@ -160,17 +189,35 @@ impl AppConfig {
             toml::from_str(raw).map_err(|e| AppError::Config(format!("invalid TOML config: {e}")))?;
 
         cfg.server.public_base_url = cfg.server.public_base_url.trim_end_matches('/').to_string();
-        if cfg.server.public_base_url.is_empty() {
-            return Err(AppError::Config("server.public_base_url cannot be empty".into()));
+        let base_url = Url::parse(&cfg.server.public_base_url).map_err(|e| {
+            AppError::Config(format!("server.public_base_url is not a valid URL: {e}"))
+        })?;
+        if !matches!(base_url.scheme(), "http" | "https") {
+            return Err(AppError::Config(
+                "server.public_base_url must use http or https".into(),
+            ));
         }
+
+        if cfg.oidc.max_store_entries == 0 {
+            return Err(AppError::Config(
+                "oidc.max_store_entries must be greater than 0".into(),
+            ));
+        }
+
         if cfg.providers.is_empty() {
-            return Err(AppError::Config("at least one [[providers]] entry is required".into()));
+            return Err(AppError::Config(
+                "at least one [[providers]] entry is required".into(),
+            ));
+        }
+
+        for uri in &cfg.oidc.allowed_redirect_uris {
+            validate_configured_redirect_uri(uri, "oidc.allowed_redirect_uris")?;
         }
 
         let mut seen_ids = HashSet::new();
         for p in &mut cfg.providers {
             p.id = p.id.trim().to_string();
-            p.email_domain = p.email_domain.trim().trim_start_matches('@').to_string();
+            p.email_domain = p.email_domain.trim().trim_start_matches('@').to_ascii_lowercase();
 
             if p.id.is_empty()
                 || !p
@@ -192,9 +239,23 @@ impl AppConfig {
                     p.id
                 )));
             }
-            if p.email_domain.is_empty() {
+            if p.email_domain.is_empty() || p.email_domain.contains(char::is_whitespace) {
                 return Err(AppError::Config(format!(
-                    "provider '{}' must set a non-empty email_domain",
+                    "provider '{}' must set a valid email_domain",
+                    p.id
+                )));
+            }
+
+            for uri in &p.allowed_redirect_uris {
+                validate_configured_redirect_uri(
+                    uri,
+                    &format!("providers[id={}].allowed_redirect_uris", p.id),
+                )?;
+            }
+
+            if p.allowed_redirect_uris.is_empty() && cfg.oidc.allowed_redirect_uris.is_empty() {
+                return Err(AppError::Config(format!(
+                    "provider '{}' has no allowed_redirect_uris configured (set global oidc.allowed_redirect_uris or per-provider allowed_redirect_uris)",
                     p.id
                 )));
             }
@@ -210,4 +271,31 @@ impl AppConfig {
             &self.oidc.allowed_redirect_uris
         }
     }
+
+    pub fn is_https(&self) -> bool {
+        self.server.public_base_url.starts_with("https://")
+    }
+}
+
+fn validate_configured_redirect_uri(uri: &str, field: &str) -> Result<(), AppError> {
+    let parsed = Url::parse(uri)
+        .map_err(|e| AppError::Config(format!("invalid URL in {field} ('{uri}'): {e}")))?;
+
+    if parsed.fragment().is_some() {
+        return Err(AppError::Config(format!(
+            "redirect_uri in {field} must not contain a fragment: '{uri}'"
+        )));
+    }
+
+    match parsed.scheme() {
+        "https" => Ok(()),
+        "http" if is_loopback_host(parsed.host_str()) => Ok(()),
+        _ => Err(AppError::Config(format!(
+            "redirect_uri in {field} must use https (http is only permitted for localhost/127.0.0.1/[::1]): '{uri}'"
+        ))),
+    }
+}
+
+pub fn is_loopback_host(host: Option<&str>) -> bool {
+    matches!(host, Some("localhost" | "127.0.0.1" | "[::1]" | "::1"))
 }

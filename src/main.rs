@@ -1,12 +1,14 @@
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::http::Request;
 use tower_http::trace::TraceLayer;
 use tracing_subscriber::EnvFilter;
 
 use my_oidc_gateway::config::AppConfig;
 use my_oidc_gateway::oidc::crypto::KeyManager;
-use my_oidc_gateway::oidc::store::OidcStore;
+use my_oidc_gateway::oidc::store::{OidcStore, RateLimiter};
 use my_oidc_gateway::oidc::{AppState, build_router};
 use my_oidc_gateway::providers::build_registry;
 
@@ -37,7 +39,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build()?;
 
     let providers = Arc::new(build_registry(&config.providers, http)?);
-    let store = Arc::new(OidcStore::new());
+    let store = Arc::new(OidcStore::new(config.oidc.max_store_entries));
+    let rate_limiter = Arc::new(RateLimiter::new(config.server.rate_limit_rpm));
 
     // Periodic cleanup of expired sessions, authorization codes, and access tokens.
     let cleanup_store = store.clone();
@@ -48,17 +51,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             cleanup_store.cleanup_expired().await;
         }
     });
-
-    if config.oidc.allowed_redirect_uris.is_empty()
-        && config
-            .providers
-            .iter()
-            .any(|p| p.allowed_redirect_uris.is_empty())
-    {
-        tracing::warn!(
-            "allowed_redirect_uris is empty for one or more providers; configure Logto callback URLs in production"
-        );
-    }
 
     let listen_addr = config.server.listen_addr.clone();
     for p in &config.providers {
@@ -75,13 +67,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         keys,
         store,
         providers,
+        rate_limiter,
     };
 
-    let app = build_router(state).layer(TraceLayer::new_for_http());
+    // Strip query strings from HTTP request spans so code/state/nonce are never logged.
+    let trace_layer = TraceLayer::new_for_http().make_span_with(|req: &Request<_>| {
+        tracing::info_span!(
+            "http_request",
+            method = %req.method(),
+            path = %req.uri().path(),
+        )
+    });
+
+    let app = build_router(state).layer(trace_layer);
 
     let listener = tokio::net::TcpListener::bind(&listen_addr).await?;
     tracing::info!(listen_addr = %listen_addr, "my-oidc-gateway listening");
-    axum::serve(listener, app).await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await?;
 
     Ok(())
 }

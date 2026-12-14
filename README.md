@@ -54,8 +54,9 @@ docker compose up -d --build
    - **Client ID**：与 `config.toml` 中该 provider 的 `client_id` 一致
    - **Client Secret**：与 `config.toml` 中该 provider 的 `client_secret` 一致
    - **Scope**：`openid profile email`
-3. 将 Logto 连接器页面显示的 **Callback URI** 复制到 `config.toml` 的 `allowed_redirect_uris` 中。
+3. 将 Logto 连接器页面显示的 **Callback URI** 复制到 `config.toml` 的 `allowed_redirect_uris` 中（网关强制要求配置白名单，生产环境仅允许 `https`）。
 4. 在企业微信后台自建应用的「企业微信授权登录」中，将回调域名配置为 `oidc-gw.example.com`（实际回调地址为 `https://oidc-gw.example.com/wecom/callback`）。
+5. **安全建议**：在 Logto 中关闭「按相同邮箱自动关联账号（Automatic account linking）」，以 `iss + sub` 作为唯一身份标识，避免占位邮箱或未验证邮箱引发错误关联。
 
 ## 后续扩展微信 / QQ Provider
 

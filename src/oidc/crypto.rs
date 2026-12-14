@@ -50,8 +50,10 @@ pub struct IdTokenClaims {
     pub preferred_username: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub picture: Option<String>,
-    pub email: String,
-    pub email_verified: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub email_verified: Option<bool>,
 }
 
 impl KeyManager {
@@ -150,18 +152,36 @@ pub fn random_token(num_bytes: usize) -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
-pub fn verify_pkce(
-    code_challenge: &str,
-    code_challenge_method: Option<&str>,
-    code_verifier: &str,
-) -> bool {
-    match code_challenge_method.unwrap_or("plain") {
-        "S256" => {
-            let digest = Sha256::digest(code_verifier.as_bytes());
-            let computed = URL_SAFE_NO_PAD.encode(digest);
-            computed == code_challenge
-        }
-        "plain" => code_verifier == code_challenge,
-        _ => false,
+pub fn sha256_bytes(input: &[u8]) -> [u8; 32] {
+    let digest = Sha256::digest(input);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&digest);
+    out
+}
+
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
     }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Verify PKCE S256 challenge per RFC 7636 / RFC 9700 §4.8.2 (`plain` is rejected).
+pub fn verify_pkce_s256(code_challenge: &str, code_verifier: &str) -> bool {
+    if !(43..=128).contains(&code_verifier.len()) {
+        return false;
+    }
+    if !code_verifier
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~'))
+    {
+        return false;
+    }
+    let digest = Sha256::digest(code_verifier.as_bytes());
+    let computed = URL_SAFE_NO_PAD.encode(digest);
+    constant_time_eq(computed.as_bytes(), code_challenge.as_bytes())
 }

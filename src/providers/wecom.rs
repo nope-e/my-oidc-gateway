@@ -55,10 +55,15 @@ impl WecomProvider {
             .get(url)
             .send()
             .await
-            .map_err(|e| AppError::Upstream(format!("wecom gettoken request failed: {e}")))?
+            .map_err(|e| {
+                // Always strip URL from reqwest::Error to prevent corpsecret leakage.
+                AppError::Upstream(format!("wecom gettoken request failed: {}", e.without_url()))
+            })?
             .json()
             .await
-            .map_err(|e| AppError::Upstream(format!("wecom gettoken parse failed: {e}")))?;
+            .map_err(|e| {
+                AppError::Upstream(format!("wecom gettoken parse failed: {}", e.without_url()))
+            })?;
 
         if resp.errcode != 0 {
             return Err(AppError::Upstream(format!(
@@ -83,7 +88,11 @@ impl WecomProvider {
         Ok(token)
     }
 
-    async fn fetch_user_identity(&self, access_token: &str, code: &str) -> Result<WecomUserInfoResp, AppError> {
+    async fn fetch_user_identity(
+        &self,
+        access_token: &str,
+        code: &str,
+    ) -> Result<WecomUserInfoResp, AppError> {
         let mut url = Url::parse(&format!("{}/cgi-bin/auth/getuserinfo", self.api_base()))
             .map_err(|e| AppError::Config(format!("invalid wecom api_base_url: {e}")))?;
         url.query_pairs_mut()
@@ -94,38 +103,78 @@ impl WecomProvider {
             .get(url)
             .send()
             .await
-            .map_err(|e| AppError::Upstream(format!("wecom getuserinfo request failed: {e}")))?
+            .map_err(|e| {
+                // Strip URL so access_token and authorization code are never logged or returned.
+                AppError::Upstream(format!(
+                    "wecom getuserinfo request failed: {}",
+                    e.without_url()
+                ))
+            })?
             .json()
             .await
-            .map_err(|e| AppError::Upstream(format!("wecom getuserinfo parse failed: {e}")))
+            .map_err(|e| {
+                AppError::Upstream(format!(
+                    "wecom getuserinfo parse failed: {}",
+                    e.without_url()
+                ))
+            })
     }
 
-    async fn fetch_member_profile(&self, access_token: &str, userid: &str) -> Option<WecomUserGetResp> {
-        let mut url = Url::parse(&format!("{}/cgi-bin/user/get", self.api_base())).ok()?;
+    async fn fetch_member_profile(
+        &self,
+        access_token: &str,
+        userid: &str,
+    ) -> Result<Option<WecomUserGetResp>, AppError> {
+        let mut url = Url::parse(&format!("{}/cgi-bin/user/get", self.api_base()))
+            .map_err(|e| AppError::Config(format!("invalid wecom api_base_url: {e}")))?;
         url.query_pairs_mut()
             .append_pair("access_token", access_token)
             .append_pair("userid", userid);
 
         match self.http.get(url).send().await {
             Ok(resp) => match resp.json::<WecomUserGetResp>().await {
-                Ok(data) if data.errcode == 0 => Some(data),
+                Ok(data) if data.errcode == 0 => Ok(Some(data)),
                 Ok(data) => {
                     tracing::warn!(
                         errcode = data.errcode,
                         errmsg = %data.errmsg,
-                        userid,
-                        "wecom user/get returned non-zero errcode, falling back to minimal profile"
+                        "wecom user/get returned non-zero errcode"
                     );
-                    None
+                    if self.config.require_active_member {
+                        Err(AppError::AccessDenied(
+                            "corp member verification failed".into(),
+                        ))
+                    } else {
+                        Ok(None)
+                    }
                 }
                 Err(e) => {
-                    tracing::warn!(error = %e, userid, "failed to parse wecom user/get response");
-                    None
+                    tracing::warn!(
+                        error = %e.without_url(),
+                        "failed to parse wecom user/get response"
+                    );
+                    if self.config.require_active_member {
+                        Err(AppError::Upstream(
+                            "wecom user/get parse failed".into(),
+                        ))
+                    } else {
+                        Ok(None)
+                    }
                 }
             },
             Err(e) => {
-                tracing::warn!(error = %e, userid, "wecom user/get request failed");
-                None
+                let sanitized = e.without_url();
+                tracing::warn!(
+                    error = %sanitized,
+                    "wecom user/get request failed"
+                );
+                if self.config.require_active_member {
+                    Err(AppError::Upstream(format!(
+                        "wecom user/get request failed: {sanitized}"
+                    )))
+                } else {
+                    Ok(None)
+                }
             }
         }
     }
@@ -157,12 +206,18 @@ impl WecomProvider {
                     None
                 }
                 Err(e) => {
-                    tracing::warn!(error = %e, "failed to parse wecom getuserdetail response");
+                    tracing::warn!(
+                        error = %e.without_url(),
+                        "failed to parse wecom getuserdetail response"
+                    );
                     None
                 }
             },
             Err(e) => {
-                tracing::warn!(error = %e, "wecom getuserdetail request failed");
+                tracing::warn!(
+                    error = %e.without_url(),
+                    "wecom getuserdetail request failed"
+                );
                 None
             }
         }
@@ -232,7 +287,16 @@ impl IdentityProvider for WecomProvider {
         }
 
         if let Some(userid) = info.userid.filter(|s| !s.trim().is_empty()) {
-            let member = self.fetch_member_profile(&access_token, &userid).await;
+            let member = self.fetch_member_profile(&access_token, &userid).await?;
+
+            // WeCom member status: 1=activated, 2=disabled, 4=unactivated, 5=exited.
+            if let Some(status) = member.as_ref().and_then(|m| m.status)
+                && (matches!(status, 2 | 5) || (self.config.require_active_member && status != 1))
+            {
+                return Err(AppError::AccessDenied(
+                    "corp member account is not active".into(),
+                ));
+            }
 
             let mut name = member
                 .as_ref()
@@ -244,9 +308,9 @@ impl IdentityProvider for WecomProvider {
             let mut picture = member
                 .as_ref()
                 .and_then(|m| non_empty(m.avatar.as_deref()));
-            let mut email = member
-                .as_ref()
-                .and_then(|m| non_empty(m.biz_mail.as_deref()).or_else(|| non_empty(m.email.as_deref())));
+            let mut email = member.as_ref().and_then(|m| {
+                non_empty(m.biz_mail.as_deref()).or_else(|| non_empty(m.email.as_deref()))
+            });
 
             // Supplement missing email/avatar via user_ticket when available (oauth2 privateinfo mode).
             if (email.is_none() || picture.is_none())
@@ -266,19 +330,34 @@ impl IdentityProvider for WecomProvider {
                 name = Some(userid.clone());
             }
 
+            // Namespace subject when external users are enabled so userid & openid can never collide.
+            let sub = if self.config.allow_external_users {
+                format!("userid:{userid}")
+            } else {
+                userid
+            };
+
             return Ok(UpstreamUser {
-                sub: userid,
+                subject_type: "userid".to_string(),
+                sub,
                 name,
                 preferred_username,
                 picture,
                 email,
-                email_verified: Some(true),
+                // Do not assume upstream email is verified unless explicitly guaranteed.
+                email_verified: None,
             });
         }
 
         if let Some(openid) = info.openid.filter(|s| !s.trim().is_empty()) {
+            if !self.config.allow_external_users {
+                return Err(AppError::AccessDenied(
+                    "external non-corp users are not permitted".into(),
+                ));
+            }
             return Ok(UpstreamUser {
-                sub: openid,
+                subject_type: "openid".to_string(),
+                sub: format!("openid:{openid}"),
                 name: None,
                 preferred_username: None,
                 picture: None,
@@ -328,6 +407,7 @@ struct WecomUserGetResp {
     errcode: i64,
     #[serde(default)]
     errmsg: String,
+    status: Option<i64>,
     name: Option<String>,
     alias: Option<String>,
     email: Option<String>,

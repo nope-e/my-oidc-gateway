@@ -1,7 +1,9 @@
 [server]
 listen_addr = "0.0.0.0:8080"
-# 网关对外可访问的根地址（不要带末尾斜杠）
+# 网关对外可访问的根地址（不要带末尾斜杠，生产环境必须使用 https）
 public_base_url = "https://oidc-gw.example.com"
+# 单 IP 每分钟最大请求数（0 表示不限制，默认 120）
+rate_limit_rpm = 120
 
 [oidc]
 # 可选：PKCS#8 格式的 RSA 私钥文件路径，用于固定签名 id_token
@@ -14,9 +16,11 @@ public_base_url = "https://oidc-gw.example.com"
 token_ttl_secs = 300
 # 授权会话与 code 有效期（秒）
 code_ttl_secs = 300
+# 内存会话/授权码/Token 各自的最大条数上限（防止内存耗尽）
+max_store_entries = 10000
 
-# 全局允许的 Logto 回调地址白名单（生产环境强烈建议填写）
-# 每个 provider 也可以单独覆盖 allowed_redirect_uris
+# 必填：允许的 Logto 回调地址白名单（全局或每个 provider 单独配置至少其一）
+# 生产环境只允许 https，且禁止包含 fragment（#...）；http 仅允许 localhost/127.0.0.1/[::1]
 allowed_redirect_uris = [
   "https://your-logto.example.com/callback/your-wecom-connector-id",
 ]
@@ -36,19 +40,29 @@ type = "wecom"
 client_id = "logto-wecom-client"
 client_secret = "change-me-to-a-strong-random-secret"
 
-# 邮箱后缀映射：当企业微信未返回邮箱时，自动生成 `{userid}@wecom.no-email.local`
-email_domain = "wecom.no-email.local"
-# 可选值:
-#   "when_missing" (默认): 上游有真实邮箱则保留，无邮箱时补占位邮箱
-#   "always": 始终使用 `{sub}@{email_domain}`
-email_fallback_mode = "when_missing"
-# 强制标记 email_verified = true，让 Logto 直接跳过邮箱验证弹窗
-force_email_verified = true
+# 占位邮箱后缀（建议使用 RFC 2606 保留的不可投递域名，如 .invalid）
+# 生成规则: u_<sha256(provider_id + "\0" + subject_type + "\0" + sub)[..20]>@<email_domain>
+email_domain = "wecom.no-email.invalid"
+
+# 邮箱生成策略:
+#   "always": 始终使用不可碰撞的占位邮箱（推荐，完全避免与真实邮箱冲突，且可配合跳过验证）
+#   "when_missing" (默认): 上游有真实邮箱则保留（但不会强行标记为已验证），无邮箱时补占位邮箱
+email_fallback_mode = "always"
+
+# 仅对「生成的占位邮箱」标记 email_verified = true，用于跳过 Logto 邮箱验证弹窗
+# 注意：不会对未验证的真实上游邮箱强行标记已验证！同时建议在 Logto 中关闭「按相同邮箱自动关联账号」。
+verify_placeholder_email = true
 
 # 企业微信自建应用配置
 corp_id = "wwxxxxxxxxxxxxxxxx"
 agent_id = "1000002"
 corp_secret = "your-wecom-app-secret"
+
+# 是否允许非企业成员（企业微信仅返回 openid 而无 userid）登录，默认 false
+allow_external_users = false
+# 是否强制要求 cgi-bin/user/get 成功且成员为已激活状态（status == 1），默认 false
+# （无论该项是否为 true，只要拉取到状态为禁用(2)或退企(5)均会拒绝登录）
+require_active_member = false
 
 # 授权模式:
 #   "wwlogin"    (默认): 新版企业微信网页扫码登录 (login.work.weixin.qq.com/wwlogin/sso/login)
@@ -66,9 +80,9 @@ oauth2_scope = "snsapi_privateinfo"
 # type = "wechat"
 # client_id = "logto-wechat-client"
 # client_secret = "change-me"
-# email_domain = "wechat.no-email.local"
+# email_domain = "wechat.no-email.invalid"
 # email_fallback_mode = "always"
-# force_email_verified = true
+# verify_placeholder_email = true
 # app_id = "wx..."
 # app_secret = "..."
 #
@@ -77,8 +91,8 @@ oauth2_scope = "snsapi_privateinfo"
 # type = "qq"
 # client_id = "logto-qq-client"
 # client_secret = "change-me"
-# email_domain = "qq.no-email.local"
+# email_domain = "qq.no-email.invalid"
 # email_fallback_mode = "always"
-# force_email_verified = true
+# verify_placeholder_email = true
 # app_id = "..."
 # app_key = "..."

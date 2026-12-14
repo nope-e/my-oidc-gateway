@@ -1,6 +1,7 @@
 pub mod wecom;
 
 use std::collections::HashMap;
+use std::fmt::Write;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -13,12 +14,17 @@ use crate::oidc::store::OidcUser;
 /// Normalized user profile returned by any upstream identity provider (WeCom, WeChat, QQ, etc.).
 #[derive(Debug, Clone)]
 pub struct UpstreamUser {
-    /// Stable unique identifier within this upstream provider (e.g. WeCom userid / openid, WeChat unionid/openid, QQ openid).
+    /// Identity namespace within the upstream provider (e.g. "userid", "openid", "unionid").
+    /// Used together with `provider_id` and `sub` to prevent cross-namespace collisions.
+    pub subject_type: String,
+    /// Stable unique identifier within this upstream provider.
     pub sub: String,
     pub name: Option<String>,
     pub preferred_username: Option<String>,
     pub picture: Option<String>,
     pub email: Option<String>,
+    /// Whether the upstream provider cryptographically or authoritatively verified `email`.
+    /// Must be `Some(true)` only when the upstream actually guarantees verification.
     pub email_verified: Option<bool>,
 }
 
@@ -42,7 +48,13 @@ pub struct RegisteredProvider {
 
 impl RegisteredProvider {
     /// Convert an `UpstreamUser` into an `OidcUser`, applying the provider's configured
-    /// `email_domain`, `email_fallback_mode`, and `force_email_verified` policy.
+    /// `email_domain`, `email_fallback_mode`, and `verify_placeholder_email` policy.
+    ///
+    /// - Placeholder emails are synthesized deterministically from
+    ///   `SHA-256(provider_id || "\0" || subject_type || "\0" || sub)` to eliminate
+    ///   case/character normalization collisions.
+    /// - `verify_placeholder_email` ONLY applies to synthesized placeholder emails;
+    ///   real upstream emails are never forcibly upgraded to `email_verified = true`.
     pub fn normalize_user(&self, upstream: UpstreamUser) -> OidcUser {
         let upstream_email = upstream
             .email
@@ -51,21 +63,21 @@ impl RegisteredProvider {
             .filter(|s| !s.is_empty() && s.contains('@'))
             .map(ToString::to_string);
 
-        let email = match (self.config.email_fallback_mode, upstream_email) {
-            (EmailFallbackMode::WhenMissing, Some(real_email)) => real_email,
-            (EmailFallbackMode::WhenMissing, None) | (EmailFallbackMode::Always, _) => {
-                format!(
-                    "{}@{}",
-                    sanitize_email_local_part(&upstream.sub),
-                    self.config.email_domain
-                )
+        let (email, email_verified) = match (self.config.email_fallback_mode, upstream_email) {
+            (EmailFallbackMode::WhenMissing, Some(real_email)) => {
+                // Never forcibly mark an unverified real email as verified.
+                let verified = upstream.email_verified.unwrap_or(false);
+                (real_email, verified)
             }
-        };
-
-        let email_verified = if self.config.force_email_verified {
-            true
-        } else {
-            upstream.email_verified.unwrap_or(false)
+            (EmailFallbackMode::WhenMissing, None) | (EmailFallbackMode::Always, _) => {
+                let placeholder = synthesize_placeholder_email(
+                    &self.config.id,
+                    &upstream.subject_type,
+                    &upstream.sub,
+                    &self.config.email_domain,
+                );
+                (placeholder, self.config.verify_placeholder_email)
+            }
         };
 
         OidcUser {
@@ -101,6 +113,7 @@ pub fn build_registry(
             provider_type = driver.kind(),
             email_domain = %cfg.email_domain,
             fallback_mode = ?cfg.email_fallback_mode,
+            verify_placeholder_email = cfg.verify_placeholder_email,
             "registered OIDC provider"
         );
 
@@ -116,30 +129,26 @@ pub fn build_registry(
     Ok(registry)
 }
 
-/// Sanitize an arbitrary upstream `sub` into a valid RFC-safe email local-part.
-pub fn sanitize_email_local_part(sub: &str) -> String {
-    let sanitized: String = sub
-        .trim()
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
-                c.to_ascii_lowercase()
-            } else {
-                '_'
-            }
-        })
-        .collect();
+/// Collision-free deterministic placeholder email derived from
+/// `SHA-256(provider_id + "\0" + subject_type + "\0" + raw_sub)`.
+/// Uses 160 bits (40 hex chars) prefixed with `u_` (42 chars total, well within RFC 5321's 64-char limit).
+pub fn synthesize_placeholder_email(
+    provider_id: &str,
+    subject_type: &str,
+    raw_sub: &str,
+    email_domain: &str,
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(provider_id.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(subject_type.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(raw_sub.as_bytes());
+    let digest = hasher.finalize();
 
-    let trimmed = sanitized.trim_matches('.');
-    if !trimmed.is_empty() && trimmed.len() <= 64 {
-        trimmed.to_string()
-    } else {
-        let digest = Sha256::digest(sub.as_bytes());
-        let mut hex = String::with_capacity(24);
-        for b in &digest[..12] {
-            use std::fmt::Write;
-            let _ = write!(&mut hex, "{b:02x}");
-        }
-        format!("u_{hex}")
+    let mut hex = String::with_capacity(40);
+    for b in &digest[..20] {
+        let _ = write!(&mut hex, "{b:02x}");
     }
+    format!("u_{hex}@{email_domain}")
 }
