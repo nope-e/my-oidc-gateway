@@ -1,0 +1,17 @@
+services:
+  oidc-gateway:
+    build:
+      context: .
+    image: my-oidc-gateway:latest
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      CONFIG_PATH: /app/config/config.toml
+      RUST_LOG: my_oidc_gateway=info,tower_http=info
+    volumes:
+      - ./config.toml:/app/config/config.toml:ro
+      # 若配置了 oidc.private_key_path = "/app/config/oidc-private.pem"，取消下行注释挂载私钥
+      # - ./oidc-private.pem:/app/config/oidc-private.pem:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"

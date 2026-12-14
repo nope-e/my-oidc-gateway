@@ -1,0 +1,14 @@
+.git
+.github
+.agents
+.codex
+.tmp
+**/.vscode
+**/.idea
+target
+tests
+config.toml
+*.pem
+**/*.log
+README.md
+docker-compose.yaml

@@ -1,0 +1,84 @@
+[server]
+listen_addr = "0.0.0.0:8080"
+# 网关对外可访问的根地址（不要带末尾斜杠）
+public_base_url = "https://oidc-gw.example.com"
+
+[oidc]
+# 可选：PKCS#8 格式的 RSA 私钥文件路径，用于固定签名 id_token
+# 生成方式: openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out oidc-private.pem
+# 不填则在启动时自动生成临时 RSA-2048 密钥（重启后旧 token 失效）
+# private_key_path = "./oidc-private.pem"
+# key_id = "my-gateway-key-1"
+
+# id_token / access_token 有效期（秒）
+token_ttl_secs = 300
+# 授权会话与 code 有效期（秒）
+code_ttl_secs = 300
+
+# 全局允许的 Logto 回调地址白名单（生产环境强烈建议填写）
+# 每个 provider 也可以单独覆盖 allowed_redirect_uris
+allowed_redirect_uris = [
+  "https://your-logto.example.com/callback/your-wecom-connector-id",
+]
+
+# ==============================================================================
+# Provider 1: 企业微信（WeCom）
+# 暴露的 OIDC Discovery 地址:
+#   https://oidc-gw.example.com/wecom/.well-known/openid-configuration
+# 需在企业微信后台「授权回调域」配置域名，回调 URL 为:
+#   https://oidc-gw.example.com/wecom/callback
+# ==============================================================================
+[[providers]]
+id = "wecom"
+type = "wecom"
+
+# Logto OIDC 连接器中填写的 Client ID / Client Secret
+client_id = "logto-wecom-client"
+client_secret = "change-me-to-a-strong-random-secret"
+
+# 邮箱后缀映射：当企业微信未返回邮箱时，自动生成 `{userid}@wecom.no-email.local`
+email_domain = "wecom.no-email.local"
+# 可选值:
+#   "when_missing" (默认): 上游有真实邮箱则保留，无邮箱时补占位邮箱
+#   "always": 始终使用 `{sub}@{email_domain}`
+email_fallback_mode = "when_missing"
+# 强制标记 email_verified = true，让 Logto 直接跳过邮箱验证弹窗
+force_email_verified = true
+
+# 企业微信自建应用配置
+corp_id = "wwxxxxxxxxxxxxxxxx"
+agent_id = "1000002"
+corp_secret = "your-wecom-app-secret"
+
+# 授权模式:
+#   "wwlogin"    (默认): 新版企业微信网页扫码登录 (login.work.weixin.qq.com/wwlogin/sso/login)
+#   "qr_connect": 旧版企业微信网页扫码登录 (open.work.weixin.qq.com/wwopen/sso/qrConnect)
+#   "oauth2":     企业微信客户端内网页授权 (open.weixin.qq.com/connect/oauth2/authorize)
+auth_mode = "wwlogin"
+# 仅 auth_mode = "oauth2" 时生效，可选 "snsapi_base" 或 "snsapi_privateinfo"
+oauth2_scope = "snsapi_privateinfo"
+
+# ==============================================================================
+# 后续扩展示例：微信 / QQ（实现对应 provider 后取消注释即可复用同一网关）
+# ==============================================================================
+# [[providers]]
+# id = "wechat"
+# type = "wechat"
+# client_id = "logto-wechat-client"
+# client_secret = "change-me"
+# email_domain = "wechat.no-email.local"
+# email_fallback_mode = "always"
+# force_email_verified = true
+# app_id = "wx..."
+# app_secret = "..."
+#
+# [[providers]]
+# id = "qq"
+# type = "qq"
+# client_id = "logto-qq-client"
+# client_secret = "change-me"
+# email_domain = "qq.no-email.local"
+# email_fallback_mode = "always"
+# force_email_verified = true
+# app_id = "..."
+# app_key = "..."
