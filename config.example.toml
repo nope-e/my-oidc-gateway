@@ -73,19 +73,44 @@ auth_mode = "wwlogin"
 oauth2_scope = "snsapi_privateinfo"
 
 # ==============================================================================
-# 后续扩展示例：微信 / QQ（实现对应 provider 后取消注释即可复用同一网关）
+# Provider 2: 微信开放平台（WeChat Open Platform 网站应用扫码登录）
+# 暴露的 OIDC Discovery 地址:
+#   https://oidc-gw.example.com/wechat/.well-known/openid-configuration
+# 需在微信开放平台「网站应用 -> 授权回调域」配置域名，回调 URL 为:
+#   https://oidc-gw.example.com/wechat/callback
 # ==============================================================================
 # [[providers]]
 # id = "wechat"
 # type = "wechat"
 # client_id = "logto-wechat-client"
-# client_secret = "change-me"
+# client_secret = "change-me-to-another-strong-secret"
 # email_domain = "wechat.no-email.invalid"
 # email_fallback_mode = "always"
 # verify_placeholder_email = true
-# app_id = "wx..."
-# app_secret = "..."
+# allowed_redirect_uris = [
+#   "https://your-logto.example.com/callback/your-wechat-connector-id",
+# ]
 #
+# # 微信开放平台网站应用 AppID / AppSecret
+# app_id = "wx1234567890abcdef"
+# app_secret = "your-wechat-app-secret"
+#
+# # 授权模式:
+# #   "qrconnect" (默认): 微信开放平台网站应用 PC 扫码登录 (scope=snsapi_login)
+# #   "oauth2":           微信公众号内网页授权 (open.weixin.qq.com/connect/oauth2/authorize)
+# auth_mode = "qrconnect"
+# # 仅 auth_mode = "oauth2" 时生效，可选 "snsapi_userinfo"（默认）或 "snsapi_base"
+# oauth2_scope = "snsapi_userinfo"
+# # Subject 标识策略:
+# #   "unionid_or_openid" (默认): 优先 unionid（带 unionid:/openid: 命名空间隔离防碰撞）
+# #   "unionid_only":             强制要求 unionid（微信开放平台网站应用默认都会返回）
+# #   "openid_only":              仅使用 openid
+# subject_mode = "unionid_or_openid"
+# lang = "zh_CN"
+#
+# ==============================================================================
+# 后续扩展示例：QQ（实现对应 provider 后取消注释即可复用同一网关）
+# ==============================================================================
 # [[providers]]
 # id = "qq"
 # type = "qq"

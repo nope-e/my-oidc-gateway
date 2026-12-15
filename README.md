@@ -7,7 +7,9 @@
 - **标准 OIDC 协议**：完整实现 `/.well-known/openid-configuration`、`/jwks.json`、`/authorize`、`/token`（RS256 `id_token`、支持 `client_secret_basic` / `client_secret_post` 与 PKCE `S256`/`plain`）、`/userinfo`。
 - **多 Provider 隔离路由**：通过 TOML `[[providers]]` 配置多个上游渠道，每个渠道拥有独立的 Issuer（`/{provider}`），在 Logto 中可分别创建独立连接器，互不干扰。
 - **按 Provider 自定义邮箱后缀**：支持为不同渠道配置不同的 `email_domain`（如 `wecom.no-email.local`、`wechat.no-email.local`、`qq.no-email.local`）及 `email_fallback_mode`（`when_missing` / `always`），并自动下发 `email_verified: true`。
-- **内置企业微信（WeCom）代理**：支持新版网页扫码（`wwlogin`）、旧版扫码（`qr_connect`）、企业微信内授权（`oauth2`），内置 `access_token` 缓存与过期自动重试。
+- **内置企业微信（WeCom）& 微信开放平台（WeChat）代理**：
+  - 企业微信支持新版网页扫码（`wwlogin`）、旧版扫码（`qr_connect`）、企业微信内授权（`oauth2`），内置 `access_token` 缓存与过期自动重试。
+  - 微信开放平台支持网站应用 PC 扫码登录（`qrconnect` / `snsapi_login`）与微信内网页授权（`oauth2`），支持 `unionid_or_openid` / `unionid_only` / `openid_only` 主体策略。
 - **高可扩展性**：基于 `IdentityProvider` trait + `UpstreamProviderConfig` 枚举，后续接入微信、QQ 等仅需新增一个 provider 模块。
 
 ## 快速开始

@@ -124,9 +124,63 @@ fn default_true() -> bool {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum UpstreamProviderConfig {
     Wecom(WecomConfig),
+    Wechat(WechatConfig),
     // Future providers can be added here as new variants:
-    // Wechat(WechatConfig),
     // Qq(QqConfig),
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WechatAuthMode {
+    /// WeChat Open Platform Web QR login (`https://open.weixin.qq.com/connect/qrconnect`, scope `snsapi_login`).
+    #[default]
+    Qrconnect,
+    /// WeChat in-app Official Account OAuth2 (`https://open.weixin.qq.com/connect/oauth2/authorize`).
+    Oauth2,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WechatSubjectMode {
+    /// Prefer `unionid` (namespaced `unionid:<id>`), falling back to `openid:<id>` if absent.
+    #[default]
+    UnionidOrOpenid,
+    /// Require `unionid` (reject login if WeChat does not return `unionid`).
+    UnionidOnly,
+    /// Always use `openid`.
+    OpenidOnly,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct WechatConfig {
+    pub app_id: String,
+    pub app_secret: String,
+    #[serde(default)]
+    pub auth_mode: WechatAuthMode,
+    /// Scope used only when `auth_mode = "oauth2"` (e.g. "snsapi_userinfo" or "snsapi_base").
+    #[serde(default = "default_wechat_oauth2_scope")]
+    pub oauth2_scope: String,
+    /// Subject identifier strategy: "unionid_or_openid" (default), "unionid_only", or "openid_only".
+    #[serde(default)]
+    pub subject_mode: WechatSubjectMode,
+    /// Language for `/sns/userinfo` (default: "zh_CN").
+    #[serde(default = "default_wechat_lang")]
+    pub lang: String,
+    /// Optional custom WeChat API base URL (default: "https://api.weixin.qq.com").
+    #[serde(default = "default_wechat_api_base")]
+    pub api_base_url: String,
+}
+
+fn default_wechat_oauth2_scope() -> String {
+    "snsapi_userinfo".to_string()
+}
+
+fn default_wechat_lang() -> String {
+    "zh_CN".to_string()
+}
+
+fn default_wechat_api_base() -> String {
+    "https://api.weixin.qq.com".to_string()
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -258,6 +312,28 @@ impl AppConfig {
                     "provider '{}' has no allowed_redirect_uris configured (set global oidc.allowed_redirect_uris or per-provider allowed_redirect_uris)",
                     p.id
                 )));
+            }
+
+            match &p.upstream {
+                UpstreamProviderConfig::Wecom(w) => {
+                    if w.corp_id.trim().is_empty()
+                        || w.agent_id.trim().is_empty()
+                        || w.corp_secret.trim().is_empty()
+                    {
+                        return Err(AppError::Config(format!(
+                            "wecom provider '{}' must set non-empty corp_id, agent_id, and corp_secret",
+                            p.id
+                        )));
+                    }
+                }
+                UpstreamProviderConfig::Wechat(w) => {
+                    if w.app_id.trim().is_empty() || w.app_secret.trim().is_empty() {
+                        return Err(AppError::Config(format!(
+                            "wechat provider '{}' must set non-empty app_id and app_secret",
+                            p.id
+                        )));
+                    }
+                }
             }
         }
 

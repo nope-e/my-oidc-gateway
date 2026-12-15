@@ -1,3 +1,4 @@
+pub mod wechat;
 pub mod wecom;
 
 use std::collections::HashMap;
@@ -103,9 +104,12 @@ pub fn build_registry(
         let driver: Arc<dyn IdentityProvider> = match &cfg.upstream {
             UpstreamProviderConfig::Wecom(wecom_cfg) => {
                 Arc::new(wecom::WecomProvider::new(wecom_cfg.clone(), http.clone()))
-            } // Future providers:
-              // UpstreamProviderConfig::Wechat(wechat_cfg) => Arc::new(wechat::WechatProvider::new(...)),
-              // UpstreamProviderConfig::Qq(qq_cfg) => Arc::new(qq::QqProvider::new(...)),
+            }
+            UpstreamProviderConfig::Wechat(wechat_cfg) => {
+                Arc::new(wechat::WechatProvider::new(wechat_cfg.clone(), http.clone()))
+            }
+            // Future providers:
+            // UpstreamProviderConfig::Qq(qq_cfg) => Arc::new(qq::QqProvider::new(...)),
         };
 
         tracing::info!(
