@@ -1,3 +1,4 @@
+pub mod qq;
 pub mod wechat;
 pub mod wecom;
 
@@ -108,8 +109,9 @@ pub fn build_registry(
             UpstreamProviderConfig::Wechat(wechat_cfg) => {
                 Arc::new(wechat::WechatProvider::new(wechat_cfg.clone(), http.clone()))
             }
-            // Future providers:
-            // UpstreamProviderConfig::Qq(qq_cfg) => Arc::new(qq::QqProvider::new(...)),
+            UpstreamProviderConfig::Qq(qq_cfg) => {
+                Arc::new(qq::QqProvider::new(qq_cfg.clone(), http.clone()))
+            }
         };
 
         tracing::info!(

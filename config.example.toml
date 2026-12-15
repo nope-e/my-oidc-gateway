@@ -109,15 +109,33 @@ oauth2_scope = "snsapi_privateinfo"
 # lang = "zh_CN"
 #
 # ==============================================================================
-# 后续扩展示例：QQ（实现对应 provider 后取消注释即可复用同一网关）
+# Provider 3: QQ 互联（connect.qq.com）
+# 暴露的 OIDC Discovery 地址:
+#   https://oidc-gw.example.com/qq/.well-known/openid-configuration
+# 需在 QQ 互联应用管理「网站回调域」配置回调 URL:
+#   https://oidc-gw.example.com/qq/callback
 # ==============================================================================
 # [[providers]]
 # id = "qq"
 # type = "qq"
 # client_id = "logto-qq-client"
-# client_secret = "change-me"
+# client_secret = "change-me-to-another-strong-secret"
 # email_domain = "qq.no-email.invalid"
 # email_fallback_mode = "always"
 # verify_placeholder_email = true
-# app_id = "..."
-# app_key = "..."
+# allowed_redirect_uris = [
+#   "https://your-logto.example.com/callback/your-qq-connector-id",
+# ]
+#
+# # QQ 互联应用的 APP ID / APP Key
+# app_id = "102000000"
+# app_key = "your-qq-app-key"
+# # 授权 scope（默认 "get_user_info"）
+# scope = "get_user_info"
+# # 可选：移动端登录页可设为 "mobile"，PC 端留空即可
+# # display = "mobile"
+# # Subject 标识策略:
+# #   "openid_only" (默认): 仅使用 openid（无需在 QQ 互联额外申请 UnionID 权限）
+# #   "unionid_or_openid":  请求 unionid=1，优先使用 unionid:<id>，缺失时回退 openid:<id>
+# #   "unionid_only":       请求 unionid=1 且强制要求返回 unionid
+# subject_mode = "openid_only"

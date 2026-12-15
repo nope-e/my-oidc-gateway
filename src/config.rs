@@ -125,8 +125,44 @@ fn default_true() -> bool {
 pub enum UpstreamProviderConfig {
     Wecom(WecomConfig),
     Wechat(WechatConfig),
-    // Future providers can be added here as new variants:
-    // Qq(QqConfig),
+    Qq(QqConfig),
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum QqSubjectMode {
+    /// Always use `openid` (default; works without applying for QQ UnionID permission).
+    #[default]
+    OpenidOnly,
+    /// Request `unionid=1` and prefer `unionid:<id>`, falling back to `openid:<id>` if absent.
+    UnionidOrOpenid,
+    /// Request `unionid=1` and require `unionid` (reject login if QQ does not return `unionid`).
+    UnionidOnly,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct QqConfig {
+    pub app_id: String,
+    pub app_key: String,
+    /// OAuth2 scope requested from QQ Connect (default: "get_user_info").
+    #[serde(default = "default_qq_scope")]
+    pub scope: String,
+    /// Optional `display` parameter (e.g. "mobile" for mobile login page; omit for PC).
+    pub display: Option<String>,
+    /// Subject identifier strategy: "openid_only" (default), "unionid_or_openid", or "unionid_only".
+    #[serde(default)]
+    pub subject_mode: QqSubjectMode,
+    /// Optional custom QQ Connect API base URL (default: "https://graph.qq.com").
+    #[serde(default = "default_qq_api_base")]
+    pub api_base_url: String,
+}
+
+fn default_qq_scope() -> String {
+    "get_user_info".to_string()
+}
+
+fn default_qq_api_base() -> String {
+    "https://graph.qq.com".to_string()
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -330,6 +366,14 @@ impl AppConfig {
                     if w.app_id.trim().is_empty() || w.app_secret.trim().is_empty() {
                         return Err(AppError::Config(format!(
                             "wechat provider '{}' must set non-empty app_id and app_secret",
+                            p.id
+                        )));
+                    }
+                }
+                UpstreamProviderConfig::Qq(q) => {
+                    if q.app_id.trim().is_empty() || q.app_key.trim().is_empty() {
+                        return Err(AppError::Config(format!(
+                            "qq provider '{}' must set non-empty app_id and app_key",
                             p.id
                         )));
                     }
